@@ -3,8 +3,8 @@ import rating
 
 import requests
 from bs4 import BeautifulSoup
-import pandas as pd
 import re
+import json
 
 # FIXME: Consider cleaning by only considering aff rounds, as neg rounds are just the opposite
 
@@ -46,7 +46,7 @@ def parseDecision(side, decision):
     loss = decision.count("L")
 
     # Fix to affirmative relative
-    if (side.lower() == "aff"):
+    if (side.lower() == "aff" or side.lower() == "gov"):
         return f"{wins}-{loss}"
     else:
         return f"{loss}-{wins}"
@@ -89,7 +89,7 @@ def scrapeFTN(url, tournament_date):
             
             opponent_team = getIndividualNames(opponent_str)
 
-            if (side.lower() == "aff"):
+            if (side.lower() == "aff" or side.lower() == "opp"):
                 aff1 = cleanName(primary_team[FIRST_DEBATER])
                 aff2 = cleanName(primary_team[SECOND_DEBATER])
                 neg1 = cleanName(opponent_team[FIRST_DEBATER])
@@ -103,7 +103,7 @@ def scrapeFTN(url, tournament_date):
             score = parseDecision(side, decision)
 
             # Remove Duplicates
-            if (side.lower() != "aff"):
+            if (side.lower() != "aff" and side.lower() != "gov"):
                 continue
 
             rounds.append({
@@ -119,24 +119,129 @@ def scrapeFTN(url, tournament_date):
 
     return rounds
 
-comps = [
-    ["https://forensicstournament.net/GGO/25/results/et/60064", "2025-9-26"],               # Golden Gate Openers
-    ["https://forensicstournament.net/BernacchiDay2/25/results/et/60966", "2025-11-22"],    # The Bernacchi
-    ["https://forensicstournament.net/NPDAFall/25/results/et/61323", "2025-12-5"],          # NPDA Fall Champs
-    ["https://forensicstournament.net/GreatSaltLake/25/results/et/57146", "2026-1-18"],     # Great Salt Lake
-    ["https://forensicstournament.net/TalkHawk/26/results/et/58539", "2026-1-30"],          # Talk Hawk
-    ["https://forensicstournament.net/NCFAChampionship/26/results/et/61949", "2026-2-20"]   # NCFA Championships
-]
+# FIXME: Don't be so lazy
+def scrapeTabroomJSON(path):
+    """Parses JSON file obtained from the Tabroom.com API"""
 
-# for i in range(len(comps)):
-#     url = comps[i][0]
-#     date = comps[i][1]
+    file = open(path, 'r')
+    data = json.load(file)
+    file.close()
 
-#     r = scrapeFTN(url, date)
+    tournament_name = data.get("name")
+    tournament_date = data.get("start").split(" ")[0]
 
-#     interface.appendRoundsCSV(r, header=(i==0))
-#     print("Scrapping...")
+    rounds = []
+    for category in data.get("categories", []):
+        for event in category.get("events", []):
+            for round_obj in event.get("rounds", []):
+                round = str(round_obj.get("name"))
 
-df = interface.importRoundsCSV("rounds.csv")
-players = rating.processTournament(df)
-interface.exportRatingsCSV(players)
+                for section in round_obj.get("sections", []):
+                    ballots = section.get("ballots", [])
+
+                    aff1 = None
+                    aff2 = None
+                    neg1 = None
+                    neg2 = None
+                    aff_wins = 0
+                    neg_wins = 0
+
+                    for ballot in ballots:
+                        side = ballot.get("side")
+                        
+                        # Calculate if this specific ballot was a win
+                        is_win = False
+                        scores = ballot.get("scores", [])
+                        if scores:
+                            win_val = scores[0].get("value")
+                            if win_val == 1 or str(win_val).upper() == "W":
+                                is_win = True
+                                
+                        # Tally the wins and parse names (safely handling Ironpersons)
+                        if side == 1:
+                            if not aff1: # Only parse names once
+                                names = ballot.get("entry_name", "Unknown").split(" & ")
+                                aff1 = cleanName(names[FIRST_DEBATER])
+                                aff2 = cleanName(names[SECOND_DEBATER]) if len(names) > 1 else "Ironperson"
+                            if is_win:
+                                aff_wins += 1
+                                
+                        elif side == 2:
+                            if not neg1: 
+                                names = ballot.get("entry_name", "Unknown").split(" & ")
+                                neg1 = cleanName(names[FIRST_DEBATER])
+                                neg2 = cleanName(names[SECOND_DEBATER]) if len(names) > 1 else "Ironperson"
+                            if is_win:
+                                neg_wins += 1
+
+                    # Skip ZZ-BYE
+                    if not aff1 or not neg1:
+                        continue
+
+                    score = f"{aff_wins}-{neg_wins}"
+
+                    rounds.append({
+                        "Date": tournament_date,
+                        "Tournament": tournament_name,
+                        "Round": f"Rd {round}" if str(round).isdigit() else round,
+                        "Aff1": aff1,
+                        "Aff2": aff2,
+                        "Neg1": neg1,
+                        "Neg2": neg2,
+                        "Score": score
+                    })
+    
+    return rounds
+
+def mainFTN():
+
+    comps = [
+        # ["https://forensicstournament.net/GGO/25/results/et/60064", "2025-9-26"],               # Golden Gate Openers
+        # ["https://forensicstournament.net/BernacchiDay2/25/results/et/60966", "2025-11-22"],    # The Bernacchi
+        # ["https://forensicstournament.net/NPDAFall/25/results/et/61323", "2025-12-5"],          # NPDA Fall Champs
+        # ["https://forensicstournament.net/GreatSaltLake/25/results/et/57146", "2026-1-18"],     # Great Salt Lake
+        # ["https://forensicstournament.net/TalkHawk/26/results/et/58539", "2026-1-30"],          # Talk Hawk
+        # ["https://forensicstournament.net/NCFAChampionship/26/results/et/61949", "2026-2-20"]   # NCFA Championships
+        # ["https://forensicstournament.net/NPDA/26/results/et/61912", "2026-2-28"]               # NPDA Nationals
+    ]
+
+    for i in range(len(comps)):
+        url = comps[i][0]
+        date = comps[i][1]
+
+        r = scrapeFTN(url, date)
+
+        interface.appendRoundsCSV(r)
+        print("Scrapping...")
+
+    df = interface.importRoundsCSV("rounds.csv")
+    players = rating.processTournament(df)
+    interface.exportRatingsCSV(players)
+
+    aff = [players["Ian Kusmiantoro"], players["Chase Hatfield"]]
+    neg = [players["Christina Sun"], players["Garret Slody"]]
+
+    result = rating.model.predict_win([aff, neg])
+    print(str(result[0] * 100) + "%")
+
+def mainTabroom():
+    files = [
+        # "ginalane.json",
+        # "rice.json",
+        # "mound1.json",
+        # "mound2.json",
+        # "ggi.json",
+        # "bigred.json"
+        # "npte.json"
+    ]
+
+    for file in files:
+        r = scrapeTabroomJSON(file)
+        interface.appendRoundsCSV(r)
+        print("Scrapping...")
+
+    df = interface.importRoundsCSV("rounds.csv")
+    players = rating.processTournament(df)
+    interface.exportRatingsCSV(players)
+
+mainFTN()
